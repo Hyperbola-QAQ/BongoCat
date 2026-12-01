@@ -14,6 +14,12 @@ Add an opt-in Alpha output to the Linux fork. An off-screen output consumes exis
 
 The settings surface provides separately observable driver, module, camera and output states, explicit refresh, install and uninstall actions, and an output switch which defaults off for existing configurations. Installation is an explicit user action, never part of application installation. Missing drivers are reported rather than installed. A narrowly scoped privileged operation may load the installed module and create a BongoCat-owned device; normal frame production runs as the desktop user. Per-device access is part of installation. No boot service or persistent privileged executable is installed; after a reboot, the user reinstalls the device in settings and authorizes the operation again. Uninstall removes only verifiably owned resources, never the module or another application device; uncertain identity, denied authorization, active users and partial failure are reported without destructive guessing. Cleanup must be idempotent and recoverable after interruption.
 
+Camera management temporarily pauses output before uninstall. If authorization or
+uninstall fails, the application reapplies the saved output preference. A successful
+uninstall clears the preference. When installation succeeds with output already
+enabled, including after reboot, the application restarts output without a separate
+retry action.
+
 ## Consequences and validation
 
 The OBS spike gates this approach but does not complete it. Verify lifecycle and permissions on the target Linux system, including manual reinstallation after reboot, interruption, simultaneous other loopback devices, authorization refusal and cleanup. Verify ordinary and remote input, model switch, transparent and semitransparent edges over light and dark backgrounds, OBS disconnect/reconnect, bounded shutdown, and CPU/GPU/memory/latency at the target frame size. Record unsupported environments and do not declare full support without the evidence. New persisted fields require default-on-missing behavior, schema/fixture updates and an old-config regression test.

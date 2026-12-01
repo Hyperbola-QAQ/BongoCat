@@ -15,6 +15,53 @@ use super::model_projection::*;
 use super::projection::*;
 use super::snapshot::*;
 
+#[cfg(target_os = "linux")]
+type AlphaManagementResult = Result<SettingsAlphaSystemStatus, SettingsAlphaManagementError>;
+
+#[cfg(target_os = "linux")]
+struct AlphaManagement<F> {
+    action: SettingsAlphaManagementAction,
+    reply: bongocat_ui_protocol::SettingsReply<AlphaManagementResult>,
+    completion: std::pin::Pin<Box<F>>,
+    worker: thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl<F> AlphaManagement<F>
+where
+    F: std::future::Future<
+            Output = Result<AlphaManagementResult, bongocat_ui_protocol::SettingsServiceClosed>,
+        >,
+{
+    fn completion(&mut self) -> std::pin::Pin<&mut F> {
+        self.completion.as_mut()
+    }
+
+    fn cancel_and_finish(mut self, application: &mut Application, cancel: &AtomicBool) {
+        cancel.store(true, Ordering::Release);
+        let result = async_io::block_on(self.completion.as_mut());
+        self.join_and_finish(application, None, result);
+    }
+
+    fn join_and_finish(
+        self,
+        application: &mut Application,
+        signals: Option<&ApplicationMainThreadSignals>,
+        result: Result<AlphaManagementResult, bongocat_ui_protocol::SettingsServiceClosed>,
+    ) {
+        let Self {
+            action,
+            reply,
+            worker,
+            ..
+        } = self;
+        let _ = worker.join();
+        let result = result.unwrap_or(Err(SettingsAlphaManagementError::OperationFailed));
+        let result = reconcile_alpha_management(application, signals, action, result);
+        let _ = reply.respond(result);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_service(
     mut application: Application,
@@ -29,18 +76,33 @@ pub(super) fn run_service(
     signals: Option<ApplicationMainThreadSignals>,
 ) {
     let mut clock = SettingsSnapshotClock::new(application.config_revision());
-    let mut alpha_worker: Option<thread::JoinHandle<()>> = None;
+    #[cfg(target_os = "linux")]
+    let mut alpha_management = None;
+    #[cfg(target_os = "linux")]
     let alpha_cancel = Arc::new(AtomicBool::new(false));
     loop {
-        if alpha_worker
-            .as_ref()
-            .is_some_and(thread::JoinHandle::is_finished)
-            && let Some(finished) = alpha_worker.take()
-        {
-            let _ = finished.join();
-        }
-        let Ok(command) = endpoint.recv_blocking() else {
-            finish_alpha_management(&alpha_cancel, &mut alpha_worker);
+        #[cfg(target_os = "linux")]
+        let command = if let Some(operation) = &mut alpha_management {
+            match async_io::block_on(endpoint.recv_or(AlphaManagement::completion(operation))) {
+                std::ops::ControlFlow::Continue(command) => command,
+                std::ops::ControlFlow::Break(result) => {
+                    alpha_management
+                        .take()
+                        .expect("pending operation")
+                        .join_and_finish(&mut application, signals.as_ref(), result);
+                    continue;
+                }
+            }
+        } else {
+            endpoint.recv_blocking()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let command = endpoint.recv_blocking();
+        let Ok(command) = command else {
+            #[cfg(target_os = "linux")]
+            if let Some(operation) = alpha_management.take() {
+                operation.cancel_and_finish(&mut application, &alpha_cancel);
+            }
             if persist_window_state(&mut application, &window_state).is_err() {
                 application.record_log_once(
                     ApplicationLogEvent::new(ApplicationLogCode::StatePersistFailed)
@@ -148,7 +210,8 @@ pub(super) fn run_service(
                 action,
                 reply,
             } => {
-                if alpha_worker.is_some() {
+                #[cfg(target_os = "linux")]
+                if alpha_management.is_some() {
                     let _ = reply.respond(Err(SettingsAlphaManagementError::Busy));
                     continue;
                 }
@@ -169,19 +232,13 @@ pub(super) fn run_service(
                                 reply.respond(Err(SettingsAlphaManagementError::OutputStopFailed));
                             continue;
                         };
-                        if application.config().alpha_output.enabled
-                            && application.set_alpha_output_enabled(false).is_err()
-                        {
-                            let _ = reply
-                                .respond(Err(SettingsAlphaManagementError::ConfigPersistFailed));
-                            continue;
-                        }
                         Some(signals.request_alpha_output_stop())
                     } else {
                         None
                     };
+                    let (complete, completion) = bongocat_ui_protocol::SettingsReply::channel();
                     let cancel = Arc::clone(&alpha_cancel);
-                    alpha_worker = Some(thread::spawn(move || {
+                    let worker = thread::spawn(move || {
                         let result = wait_for_alpha_stop(stop.as_ref(), &cancel)
                             .and_then(|()| {
                                 let action = match action {
@@ -200,8 +257,14 @@ pub(super) fn run_service(
                                 .map_err(map_alpha_admin_error)
                             })
                             .map(|()| alpha_system_status());
-                        let _ = reply.respond(result);
-                    }));
+                        let _ = complete.respond(result);
+                    });
+                    alpha_management = Some(AlphaManagement {
+                        action,
+                        reply,
+                        completion: Box::pin(completion),
+                        worker,
+                    });
                 }
             }
             SettingsCommand::ReadAutomaticUpdateSettings { reply } => {
@@ -773,7 +836,8 @@ pub(super) fn run_service(
                 enabled,
                 reply,
             } => {
-                if alpha_worker.is_some() {
+                #[cfg(target_os = "linux")]
+                if alpha_management.is_some() {
                     let _ = reply.respond(Err(SettingsError::new(
                         SettingsErrorCode::RuntimeUnavailable,
                     )));
@@ -1015,7 +1079,10 @@ pub(super) fn run_service(
                 let _ = reply.respond(result);
             }
             SettingsCommand::Shutdown { reply } => {
-                finish_alpha_management(&alpha_cancel, &mut alpha_worker);
+                #[cfg(target_os = "linux")]
+                if let Some(operation) = alpha_management.take() {
+                    operation.cancel_and_finish(&mut application, &alpha_cancel);
+                }
                 let before_shutdown =
                     snapshot(&application, &mut clock, false, startup_item.state());
                 let state_result = persist_window_state(&mut application, &window_state);
@@ -1122,11 +1189,28 @@ fn alpha_system_status() -> SettingsAlphaSystemStatus {
     }
 }
 
-fn finish_alpha_management(cancel: &AtomicBool, worker: &mut Option<thread::JoinHandle<()>>) {
-    cancel.store(true, Ordering::Release);
-    if let Some(worker) = worker.take() {
-        let _ = worker.join();
+#[cfg(target_os = "linux")]
+fn reconcile_alpha_management(
+    application: &mut Application,
+    signals: Option<&ApplicationMainThreadSignals>,
+    action: SettingsAlphaManagementAction,
+    result: Result<SettingsAlphaSystemStatus, SettingsAlphaManagementError>,
+) -> Result<SettingsAlphaSystemStatus, SettingsAlphaManagementError> {
+    if application.config().alpha_output.enabled {
+        match (action, result.is_ok()) {
+            (SettingsAlphaManagementAction::Uninstall, true) => application
+                .set_alpha_output_enabled(false)
+                .map_err(|_| SettingsAlphaManagementError::ConfigPersistFailed)?,
+            (SettingsAlphaManagementAction::Install, true)
+            | (SettingsAlphaManagementAction::Uninstall, false) => {
+                if let Some(signals) = signals {
+                    signals.request_alpha_output(true);
+                }
+            }
+            (SettingsAlphaManagementAction::Install, false) => {}
+        }
     }
+    result
 }
 
 #[cfg(target_os = "linux")]
@@ -1162,5 +1246,64 @@ fn map_alpha_admin_error(
         Source::PermissionDenied => SettingsAlphaManagementError::PermissionDenied,
         Source::RollbackFailed => SettingsAlphaManagementError::RollbackFailed,
         Source::OperationFailed => SettingsAlphaManagementError::OperationFailed,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_management_reapplies_enabled_output_after_install_or_failed_uninstall() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = bongocat_config::StorageLayout::under(directory.path(), BUILD_ENVIRONMENT);
+        let mut application = Application::start_with_layout(layout).unwrap();
+        application.set_alpha_output_enabled(true).unwrap();
+        let revision = application.config_revision();
+        let signals = ApplicationMainThreadSignals::default();
+        let installed = SettingsAlphaSystemStatus {
+            driver_installed: Some(true),
+            module_loaded: Some(true),
+            management_available: true,
+            management_unavailable: None,
+            camera: SettingsAlphaInstallationStatus::Installed,
+        };
+
+        for (action, outcome) in [
+            (SettingsAlphaManagementAction::Install, Ok(installed)),
+            (
+                SettingsAlphaManagementAction::Uninstall,
+                Err(SettingsAlphaManagementError::AuthorizationDenied),
+            ),
+        ] {
+            assert_eq!(
+                reconcile_alpha_management(&mut application, Some(&signals), action, outcome),
+                outcome
+            );
+            assert!(application.config().alpha_output.enabled);
+            assert_eq!(application.config_revision(), revision);
+            assert!(signals.take_alpha_output_request().unwrap().enabled());
+        }
+        let uninstalled = SettingsAlphaSystemStatus {
+            camera: SettingsAlphaInstallationStatus::NotInstalled,
+            ..installed
+        };
+        reconcile_alpha_management(
+            &mut application,
+            Some(&signals),
+            SettingsAlphaManagementAction::Uninstall,
+            Ok(uninstalled),
+        )
+        .unwrap();
+        assert!(!application.config().alpha_output.enabled);
+        reconcile_alpha_management(
+            &mut application,
+            Some(&signals),
+            SettingsAlphaManagementAction::Install,
+            Ok(installed),
+        )
+        .unwrap();
+        assert!(signals.take_alpha_output_request().is_none());
+        application.shutdown().unwrap();
     }
 }

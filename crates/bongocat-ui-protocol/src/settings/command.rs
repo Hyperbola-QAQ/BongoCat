@@ -8,6 +8,16 @@ use super::*;
 pub struct SettingsReply<T>(pub(crate) Sender<T>);
 
 impl<T> SettingsReply<T> {
+    pub fn channel() -> (
+        Self,
+        impl std::future::Future<Output = Result<T, SettingsServiceClosed>>,
+    ) {
+        let (sender, receiver) = async_channel::bounded(1);
+        (Self(sender), async move {
+            receiver.recv().await.map_err(|_| SettingsServiceClosed)
+        })
+    }
+
     pub fn respond(self, value: T) -> Result<(), SettingsServiceClosed> {
         self.0
             .send_blocking(value)
