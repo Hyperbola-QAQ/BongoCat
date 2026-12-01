@@ -27,6 +27,24 @@ impl SettingsServiceEndpoint {
             .map_err(|_| SettingsServiceClosed)
     }
 
+    /// Wait for a command or an in-flight operation, favoring a ready completion.
+    pub async fn recv_or<T>(
+        &self,
+        completion: std::pin::Pin<&mut (impl std::future::Future<Output = T> + ?Sized)>,
+    ) -> std::ops::ControlFlow<T, Result<SettingsCommand, SettingsServiceClosed>> {
+        let mut completion = completion;
+        let mut command = std::pin::pin!(self.commands.recv());
+        std::future::poll_fn(|cx| {
+            if let std::task::Poll::Ready(result) = completion.as_mut().poll(cx) {
+                return std::task::Poll::Ready(std::ops::ControlFlow::Break(result));
+            }
+            command.as_mut().poll(cx).map(|result| {
+                std::ops::ControlFlow::Continue(result.map_err(|_| SettingsServiceClosed))
+            })
+        })
+        .await
+    }
+
     /// Receive the next command without blocking.
     pub fn try_recv(&self) -> Result<SettingsCommand, SettingsServiceClosed> {
         self.commands.try_recv().map_err(|_| SettingsServiceClosed)

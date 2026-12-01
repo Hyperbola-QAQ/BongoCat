@@ -1049,7 +1049,8 @@ fn alpha_uninstall_waits_for_output_and_shutdown_cancels_the_wait() {
     let stop = request.into_stop().expect("stop token");
     assert!(!stop.is_complete());
     let snapshot = client.read_snapshot_blocking().unwrap();
-    assert!(!snapshot.alpha_output_enabled);
+    assert!(snapshot.alpha_output_enabled);
+    assert_eq!(snapshot.config_revision, Some(revision));
     assert!(
         receiver.try_recv().is_err(),
         "uninstall ran before output stopped"
