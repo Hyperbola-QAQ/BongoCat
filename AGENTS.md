@@ -264,15 +264,31 @@ just schema                                             # 从 Rust 类型生成�
 
 ## 11. 本 fork 的当前状态与交接（易变内容）
 
-本仓库是 `ayangweb/BongoCat` 的 fork，在 PR #1114（Wayland 支持）之上新增跨机联机，
-分支 `feat/multiplayer` 同时包含两者且未推 GitHub。接手任何工作前先读：
+### 2026-11-26 进度评估
 
-- `HANDOFF.md` —— 当前状态、两机拓扑、构建/部署/启动/验证流程、已踩坑清单（必读）；
-- `TODO.md` —— 用户排期的后续需求；
-- `DESIGN.md` §11 —— 联机设计与实施偏差。
+**Linux 自用功能的核心验收已完成，公开发布与最新实机复验尚未完成。**
 
-本节与其余各章不同：其余各章是长期约束，本节指向的三个文件是易变的现状事实，
-以仓库实况为准。
+- **联机与桌面窗口已验收。** 两台 Omarchy 来宾验证了在同一进程内显示两只猫、双向键鼠、
+  无需重启应用连接与切换服务端端口、错误密钥和端口占用时回退、重启后恢复连接，以及总开关
+  隐藏所有猫、打开后恢复所选设备。三机测试验证了三只猫分别响应各自输入、按设备 ID 恢复
+  窗口位置、保存三只猫的位置和离线隐藏。两机另验证了远端猫独立空闲隐藏、本机修饰键临时解除
+  鼠标穿透和设备展示开关即时生效。联机页状态首行显示可复制的本机设备 ID，下方直接从房间名单选择设备。
+- **单路透明输出已验收至来宾采集。** 一台 V4L2 摄像头输出整组猫。隔离测试采集到三只猫、
+  透明和半透明像素，第三只离线后对应区域透明，其他位置保持不变。早期 OBS 实机验证确认了
+  AR24 透明效果。已有记录证明优化版 2.4.1 Development 产物复制到 PC 和 laptop；
+  复制产物与启动应用、重新授权摄像头、在真实 OBS 验证最新三猫画面是独立步骤。
+- **源码和文档已推送至个人 fork。** `Hyperbola-QAQ/BongoCat` 的 `master` 已包含 Linux
+  联机与透明输出（`ee9da3c7`），以及以界面操作为主的双语 README（`4663d572`）。
+  PC 主工作区为 `/home/hyperbola/Work/BongoCat`。未经用户解除限制，禁止对上游执行操作。
+  上游遗留的 Gitee 镜像工作流目前仅在本地删除，尚未提交或推送，远端仍有该工作流。
+- **仍待完成。** 最新构建的实机重启后摄像头恢复、授权拒绝与失败回滚、持续混合输入和端到端延迟
+  尚未验收。八小时运行验证按用户要求跳过。Windows/macOS 未做本 fork 的实机回归。
+  删除 Gitee 工作流时相关检查 14 项通过，另有一项依赖审计的 Linux 目标清单不一致，
+  已在删除前的文件状态下复现。待办中的按设备独立缩放、远端模型及行为属性同步仍未交付；
+  位置持久化已完成，见下文，`TODO.md` 的早期描述已过时。
+
+验收和部署证据见 `HANDOFF.md` 后部的 2026-11-26 章节。后续需求见 `TODO.md`，联机设计见
+`DESIGN.md` §11。接手时按当前分支、代码和实际产物复核早期记录。
 
 ### Linux 构建入口和双猫位置
 
@@ -292,18 +308,14 @@ just schema                                             # 从 Rust 类型生成�
 - 桌面应用、多设备和集群测试优先考虑 [libvirt-test-environments](/home/hyperbola/.codex/skills/libvirt-test-environments/SKILL.md) 的虚拟机方案。本项目的 Linux Wayland 桌面测试使用 Omarchy ISO。用户已于 2026-11-26 永久授权在本 BongoCat 项目复用下列两台现有虚拟机。后续复用无需逐次询问。新建或改用其他虚拟机仍需获得明确同意。桌面自动化和输入限于测试来宾。
 - 已用 Omarchy 4.5.0 ISO 和各自的 `cidata` 配置盘，通过 `virt-install` 在本机 `qemu:///system` 无人值守创建 `bongocat-test-pc` 和 `bongocat-test-laptop`。两台分别使用独立 qcow2 盘，每台 4 vCPU、8 GiB 内存、64 GiB 磁盘，接入 libvirt 的 `default` NAT 网络。安装完成后已弹出两张安装介质。
 - 已验证两台从虚拟盘启动、进入 Hyprland、支持宿主通过 SSH 公钥登录，以及两台之间双向 TCP 连通。验证时 SSH 地址分别为 `tester@192.168.122.201` 和 `tester@192.168.122.86`，复用前以当前 DHCP 租约为准。
-- 待办：两台尚缺 Vulkan ICD，安装工具时发现 Pacman 同步数据库未初始化。待用户批准采用此环境后，先补齐并验证 Vulkan，再部署 BongoCat。尚未验证设置页重启、relay 端口重绑，以及每台只运行一个 BongoCat 进程，同时显示两只独立跟随两台输入的猫。
-
+- 两台均已使用软件 Vulkan 完成联机桌面验收，测试结论覆盖窗口行为、输入和布局。
 - 三猫验收使用过独立的 `bongocat-test-third`。用户确认后已移除该来宾及其磁盘与安装介质。
   两台原有来宾继续用于验证，三机历史证据见 HANDOFF.md。
 
 ### OBS Alpha 交接快照
 
-以下是交接时的工作快照，续作前必须重新检查实际状态；详细证据和后续更新以
-`HANDOFF.md`、`TODO.md`、`docs/adr/0083-linux-obs-alpha-output.md` 与
-`docs/benchmark/obs-alpha-spike.md` 为准。主工作树在 laptop 的
-`~/Work/Projects/BongoCat`，分支 `feat/multiplayer`，有大量未提交及未跟踪文件，
-包括 ADR 和 benchmark；全部保留，不擅自提交、覆盖或清理。
+以下保留 OBS 实机检查的背景。部署与完成状态以上面的评估为准，其他细节见
+`HANDOFF.md`、`docs/adr/0083-linux-obs-alpha-output.md` 与 `docs/benchmark/obs-alpha-spike.md`。
 
 - 用户已确认 OBS 33.0.1 与 v4l2loopback 0.15.4 的 AR24 透明及半透明合成正常；
   猫的键盘和鼠标垫、PC 键盘、两机鼠标跟随以及优化版画面流畅均已由用户确认。
