@@ -82,6 +82,10 @@ pub struct OverlaySessionOptions {
     /// one also replaces its caption with a tool window's short caption.
     #[cfg(target_os = "windows")]
     pub taskbar_icon_visible: bool,
+    #[cfg(target_os = "windows")]
+    pub remote_input_only: bool,
+    #[cfg(target_os = "windows")]
+    pub preview_port: Option<u16>,
 }
 
 impl OverlaySessionOptions {
@@ -110,6 +114,10 @@ impl OverlaySessionOptions {
             // replacement window.
             #[cfg(target_os = "windows")]
             taskbar_icon_visible: self.taskbar_icon_visible,
+            #[cfg(target_os = "windows")]
+            remote_input_only: self.remote_input_only,
+            #[cfg(target_os = "windows")]
+            preview_port: self.preview_port,
         }
     }
 
@@ -176,6 +184,10 @@ impl Default for OverlaySessionOptions {
             // it rather than invent a second default.
             #[cfg(target_os = "windows")]
             taskbar_icon_visible: false,
+            #[cfg(target_os = "windows")]
+            remote_input_only: false,
+            #[cfg(target_os = "windows")]
+            preview_port: None,
         }
     }
 }

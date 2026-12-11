@@ -27,7 +27,7 @@ mod gamepad_observer;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 mod model_cover;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod net_publish;
 #[cfg(not(target_os = "linux"))]
 mod overlay_placement;
@@ -299,6 +299,8 @@ struct ProductCoordinator {
     single_instance: Option<SingleInstance>,
     #[cfg(target_os = "windows")]
     single_instance_wakes: u64,
+    #[cfg(target_os = "windows")]
+    network: net_publish::TransportController,
     frame_source_running: bool,
     frame_source_shutdown: FrameSourceShutdown,
     /// Work the settings worker has handed to this thread: the settings window a
@@ -530,7 +532,19 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
     let permission_language = application.effective_language();
     let permission_check_enabled = !run_options.automated_verification();
 
+    #[cfg(target_os = "windows")]
+    let network_plan = {
+        application.ensure_network_device_identity()?;
+        if application.config().network.server.enabled {
+            application.ensure_network_server_token()?;
+        }
+        net_publish::plan(&run_options, &application.config().network)
+    };
     let overlay_options = OverlaySessionOptions {
+        #[cfg(target_os = "windows")]
+        remote_input_only: network_plan.watching(),
+        #[cfg(target_os = "windows")]
+        preview_port: run_options.preview_port,
         window_mode: application.config().overlay.window_mode,
         window_background_color: application.config().overlay.window_background_color,
         click_through: application.config().overlay.click_through,
@@ -597,6 +611,19 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
     let main_thread_signals = bongocat_app::ApplicationMainThreadSignals::default();
     let input_producer = application.input_producer();
     let cursor_producer = application.cursor_producer();
+    #[cfg(target_os = "windows")]
+    let net_publish::NetworkSession {
+        input: input_producer,
+        control,
+        ..
+    } = net_publish::start(
+        run_options.clone(),
+        &network_plan,
+        input_producer,
+        cursor_producer.clone(),
+        None,
+        None,
+    )?;
     let gamepad_axis_producer = application.gamepad_axis_producer();
     let render_consumer = application.take_render_consumer()?;
     // A hidden run draws no visible content, so a frame count of zero is not a
@@ -783,6 +810,8 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
         let frame_overlay = Rc::clone(&overlay);
         cx.set_global(ProductCoordinator {
             _core_log: core_log,
+            #[cfg(target_os = "windows")]
+            network: control,
             #[cfg(target_os = "macos")]
             overlay: Some(overlay),
             #[cfg(target_os = "windows")]
@@ -1303,7 +1332,7 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
                 let scheduling = frame_runtime_client.frame_scheduling();
                 let frame_interval = bongocat_runtime::frame_interval_for_runtime(
                     scheduling.maximum_fps,
-                    scheduling.overlay_visible,
+                    scheduling.overlay_visible || scheduling.video_output_active,
                 )
                 .expect("runtime stores validated frame scheduling state");
                 // The wait is measured against the next frame deadline instead of

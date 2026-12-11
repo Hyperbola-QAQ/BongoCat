@@ -149,5 +149,9 @@ pub use linux::AlphaOutputStatus;
 /// Re-exported because the producer has to be wrapped before the session takes
 /// it — the session cannot wrap it afterwards, since the producer owns its
 /// submitter outright.
-#[cfg(target_os = "linux")]
-pub use linux::input_tee::TeeSubmitter;
+mod input_tee;
+pub use input_tee::TeeSubmitter;
+
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/browser_output.rs"]
+mod browser_output_tests;

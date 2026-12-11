@@ -131,6 +131,16 @@ impl CapturedFrame {
         })
     }
 
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn preview_png(&self) -> Result<Vec<u8>, OverlayError> {
+        encode_png(&self.pixels, self.width, self.height)
+    }
+
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub(crate) fn pixels(&self) -> &[u8] {
         &self.pixels
     }

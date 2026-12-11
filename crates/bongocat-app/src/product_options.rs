@@ -81,6 +81,11 @@ pub(crate) struct RunOptions {
     #[arg(long)]
     pub(crate) watch: bool,
 
+    /// Serve the live model as a transparent browser source on Windows loopback.
+    #[cfg(target_os = "windows")]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub(crate) preview_port: Option<u16>,
+
     /// Keep the pet off the screen for the whole run.
     ///
     /// A machine that only feeds a room does not need to draw anything, but it
