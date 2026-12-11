@@ -6,6 +6,7 @@
 //! and `window_proc` own the native window, `renderer`, `pipelines` and
 //! `textures` own the frame, and the rest each answer one question about it.
 
+mod browser_output;
 mod cover_capture;
 mod geometry;
 mod pipelines;

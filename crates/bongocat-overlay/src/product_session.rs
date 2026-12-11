@@ -143,10 +143,10 @@ impl ProductOverlaySession {
 
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
+            #[cfg(target_os = "windows")]
+            use crate::windows as backend;
             #[cfg(target_os = "linux")]
             use linux as backend;
-            #[cfg(target_os = "windows")]
-            use windows as backend;
             backend::ProductOverlaySession::start(
                 runtime_client,
                 input_producer,

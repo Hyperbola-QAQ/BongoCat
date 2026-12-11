@@ -195,6 +195,7 @@ impl NativeOverlay {
 }
 
 pub(crate) struct ProductOverlaySession {
+    browser_output: Option<super::browser_output::BrowserOutput>,
     pub(crate) overlay: NativeOverlay,
     pub(crate) runtime_client: RuntimeClient,
     pub(crate) render_consumer: RenderConsumer,
@@ -306,8 +307,21 @@ impl ProductOverlaySession {
             token,
             ModelCommitOutcome::Prepared,
         )?;
+        let browser_output = options
+            .preview_port
+            .map(|port| super::browser_output::BrowserOutput::bind(port, options.maximum_fps))
+            .transpose()?;
+        if browser_output.is_some() {
+            runtime_client
+                .send(RuntimeCommand::SetVideoOutputStatus(
+                    bongocat_runtime::VideoOutputStatus::Running,
+                ))
+                .map_err(|error| OverlayError::new(error.to_string()))?;
+        }
         let diagnostics_producer = runtime_client.platform_input_diagnostics_producer();
-        let (input_service, input_start_error) =
+        let (input_service, input_start_error) = if options.remote_input_only {
+            (None, None)
+        } else {
             crate::start_platform_input(&diagnostics_producer, || {
                 WindowsInputService::start_with_diagnostics(
                     input_producer,
@@ -315,8 +329,10 @@ impl ProductOverlaySession {
                     gamepad_axis_producer,
                     diagnostics_producer.clone(),
                 )
-            });
+            })
+        };
         Ok(Self {
+            browser_output,
             overlay,
             runtime_client,
             render_consumer,
@@ -490,7 +506,11 @@ impl ProductOverlaySession {
         if !overlay_visible {
             self.overlay.set_visible(false)?;
         }
-        let next_frame = if overlay_visible {
+        let preview_connected = self
+            .browser_output
+            .as_ref()
+            .is_some_and(|output| output.connected());
+        let next_frame = if overlay_visible || preview_connected {
             self.render_consumer.take_latest()
         } else {
             self.render_consumer.take_model_commit()
@@ -618,6 +638,11 @@ impl ProductOverlaySession {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(output) = &self.browser_output
+            && preview_connected
+        {
+            output.submit(self.overlay.draw_capturing(false)?);
         }
         if !overlay_visible {
             return Ok(OverlayTickOutcome::Hidden);

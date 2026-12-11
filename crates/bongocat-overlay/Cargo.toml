@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bongocat-net = { path = "../bongocat-net" }
 bongocat-input.workspace = true
 bongocat-model.workspace = true
 bongocat-platform.workspace = true
@@ -54,7 +55,6 @@ dbg_macro = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bongocat-net = { path = "../bongocat-net" }
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 bongocat-config.workspace = true
