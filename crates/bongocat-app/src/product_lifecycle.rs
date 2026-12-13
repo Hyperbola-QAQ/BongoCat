@@ -1,5 +1,6 @@
 //! Frame-source acknowledgement and ordered service shutdown shared by platform hosts.
 use async_io::Timer;
+#[cfg(target_os = "linux")]
 use bongocat_overlay::ProductOverlaySession;
 use std::{
     sync::{
@@ -86,6 +87,7 @@ pub(crate) fn record_failure(failures: &Arc<Mutex<Vec<String>>>, failure: impl I
         .push(failure.into());
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) async fn finish_product_services(
     overlay: ProductOverlaySession,
     settings_service: bongocat_app::ApplicationSettingsService,

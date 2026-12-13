@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 
@@ -40,26 +41,23 @@ def stage_packages(root: Path, platform: str) -> Path:
     source = ROOT / "target" / "plugins" / f"test-{HOST_PLATFORM}"
     output = root / platform
     output.mkdir(parents=True)
-    for package in source.glob("*.zip"):
-        name = package.name.replace("macos-aarch64", platform)
-        if platform == "windows-x86_64":
-            import zipfile
+    host_suffix = ".exe" if HOST_PLATFORM == "windows-x86_64" else ""
+    target_suffix = ".exe" if platform == "windows-x86_64" else ""
+    for package in source.glob(f"*-{HOST_PLATFORM}.zip"):
+        stem = package.name.removesuffix(f"-{HOST_PLATFORM}.zip")
+        destination = output / f"{stem}-{platform}.zip"
+        if host_suffix == target_suffix:
+            shutil.copyfile(package, destination)
+            continue
 
-            with zipfile.ZipFile(package) as archive:
-                manifest = archive.read("plugin.json")
-            metadata = json.loads(manifest)["metadata"]
-            with zipfile.ZipFile(package) as source_archive:
-                with zipfile.ZipFile(output / name, "w") as archive:
-                    for info in source_archive.infolist():
-                        data = source_archive.read(info.filename)
-                        name_in_zip = (
-                            f"{metadata['entry']}.exe"
-                            if info.filename == metadata["entry"]
-                            else info.filename
-                        )
-                        archive.writestr(name_in_zip, data)
-        else:
-            shutil.copyfile(package, output / name)
+        # Keep the packager's Unix executable bits when staging macOS archives on Windows.
+        with zipfile.ZipFile(package) as original, zipfile.ZipFile(destination, "w") as archive:
+            entry = json.loads(original.read("plugin.json"))["metadata"]["entry"]
+            for info in original.infolist():
+                data = original.read(info)
+                if info.filename == entry + host_suffix:
+                    info.filename = entry + target_suffix
+                archive.writestr(info, data)
     return output
 
 
@@ -350,24 +348,17 @@ class PackagingEndToEndTests(unittest.TestCase):
                 for platform in ["macos-aarch64", "macos-x86_64"]:
                     source = inputs / platform
                     for package in source.glob("pomodoro-*.zip"):
-                        import zipfile
-
                         with zipfile.ZipFile(package) as archive:
-                            entries = {
-                                info.filename: archive.read(info.filename)
+                            entries = [
+                                (info, archive.read(info))
                                 for info in archive.infolist()
-                            }
+                            ]
                         with zipfile.ZipFile(package, "w") as archive:
-                            for name, contents in entries.items():
-                                if name == "plugin.json":
+                            for info, contents in entries:
+                                if info.filename == "plugin.json":
                                     contents = json.dumps(
                                         {"metadata": data["metadata"]}
                                     ).encode()
-                                info = zipfile.ZipInfo(name)
-                                info.external_attr = (
-                                    (0o100755 if name == "bongocat-pomodoro" else 0o100644)
-                                    << 16
-                                )
                                 archive.writestr(info, contents)
                 arguments[arguments.index("plugins-v1.0.0")] = "plugins-v1.0.1"
                 arguments[arguments.index(str(output))] = str(root / "second")

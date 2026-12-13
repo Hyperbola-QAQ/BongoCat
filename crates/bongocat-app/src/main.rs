@@ -393,7 +393,7 @@ fn run_relay(options: &RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         None => {
             // Printing it is the only way to hand it over: a headless relay has no UI to
             // show it in, and a built-in default would be a token everyone shares.
-            let generated = bongocat_net::generate_token();
+            let generated = bongocat_net::generate_token()?;
             // Written through `writeln!` rather than `eprintln!`: the workspace denies
             // the print macros, and a generated token nobody can read is useless.
             let _ = writeln!(io::stderr(), "relay token (generated): {generated}");
@@ -542,7 +542,7 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
     };
     let overlay_options = OverlaySessionOptions {
         #[cfg(target_os = "windows")]
-        remote_input_only: network_plan.watching(),
+        remote_input_only: !network_plan.needs_local_input(),
         #[cfg(target_os = "windows")]
         preview_port: run_options.preview_port,
         window_mode: application.config().overlay.window_mode,
@@ -575,6 +575,9 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
         #[cfg(target_os = "windows")]
         taskbar_icon_visible: application.config().system.show_taskbar_icon,
     };
+    // A receiver never starts Raw Input, so elevation cannot improve its coverage.
+    #[cfg(target_os = "windows")]
+    let permission_check_enabled = permission_check_enabled && !overlay_options.remote_input_only;
     // Startup model restore: activate the configured selection, or fall back
     // to the always-available standard preset when it is missing or unusable;
     // see `Application::restore_startup_model`.
@@ -615,8 +618,8 @@ fn run_product(run_options: RunOptions) -> Result<(), Box<dyn std::error::Error>
     let net_publish::NetworkSession {
         input: input_producer,
         control,
-        ..
     } = net_publish::start(
+        #[cfg(test)]
         run_options.clone(),
         &network_plan,
         input_producer,

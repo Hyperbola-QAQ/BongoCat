@@ -126,6 +126,13 @@ impl DisplaySelection {
         }
     }
 
+    pub(crate) fn both(&self) -> bool {
+        self.local && self.draw.draws()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl DisplaySelection {
     pub(crate) fn extra_device(&self) -> Option<&str> {
         self.extra.as_deref()
     }
@@ -149,11 +156,10 @@ impl DisplaySelection {
     pub(crate) fn primary(&self) -> bool {
         self.local || self.draw.draws()
     }
+}
 
-    pub(crate) fn both(&self) -> bool {
-        self.local && self.draw.draws()
-    }
-
+#[cfg(any(test, target_os = "linux"))]
+impl DisplaySelection {
     pub(crate) fn remote_available(&self, room: Option<&RoomStatus>) -> bool {
         room.is_some_and(|room| {
             matches!(room.state, RoomState::Connected { .. })
@@ -169,6 +175,7 @@ impl DisplaySelection {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) struct DisplayRouting {
     selection: Arc<Mutex<DisplaySelection>>,
     suppress_local: Arc<AtomicBool>,
@@ -178,7 +185,9 @@ pub(crate) struct DisplayRouting {
 
 pub(crate) struct NetworkSession {
     pub(crate) input: InputProducer,
+    #[cfg(target_os = "linux")]
     pub(crate) local_input: Arc<TeeSubmitter>,
+    #[cfg(target_os = "linux")]
     pub(crate) display: DisplayRouting,
     pub(crate) control: TransportController,
 }
@@ -186,10 +195,14 @@ pub(crate) struct NetworkSession {
 type PublicationSink = Arc<Mutex<Option<std::sync::mpsc::SyncSender<InputFrame>>>>;
 
 pub(crate) struct TransportController {
-    options: RunOptions,
     relay: Option<RunningRelay>,
-    serve: Option<ServePlan>,
     room: Option<RoomTransport>,
+    // Only live reconfiguration needs to retain the previous plans and CLI overrides.
+    #[cfg(any(test, target_os = "linux"))]
+    options: RunOptions,
+    #[cfg(any(test, target_os = "linux"))]
+    serve: Option<ServePlan>,
+    #[cfg(any(test, target_os = "linux"))]
     join: Option<JoinPlan>,
     primary: InputProducer,
     cursor: bongocat_input::CursorProducer,
@@ -199,6 +212,7 @@ pub(crate) struct TransportController {
     sink: PublicationSink,
 }
 
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum NetworkApplyError {
     Relay,
@@ -206,6 +220,7 @@ pub(crate) enum NetworkApplyError {
     Restore,
 }
 
+#[cfg(any(test, target_os = "linux"))]
 impl TransportController {
     pub(crate) fn connected_room_configured(&self) -> bool {
         self.join.is_some()
@@ -213,17 +228,6 @@ impl TransportController {
 
     pub(crate) fn publishing_configured(&self) -> bool {
         self.join.as_ref().is_some_and(|join| join.publish)
-    }
-
-    pub(crate) fn shutdown(&mut self) {
-        if let Some(room) = self.room.take() {
-            let _ = room.stop(Duration::from_millis(500));
-        }
-        self.relay.take();
-        update_network_status(|status| {
-            status.room = None;
-            status.relay = None;
-        });
     }
 
     pub(crate) fn apply(&mut self, config: &NetworkConfig) -> Result<(), NetworkApplyError> {
@@ -365,6 +369,19 @@ impl TransportController {
         self.join = desired.join;
         Ok(())
     }
+}
+
+impl TransportController {
+    pub(crate) fn shutdown(&mut self) {
+        if let Some(room) = self.room.take() {
+            let _ = room.stop(Duration::from_millis(500));
+        }
+        self.relay.take();
+        update_network_status(|status| {
+            status.room = None;
+            status.relay = None;
+        });
+    }
 
     fn open(&self, join: &JoinPlan) -> Result<RoomTransport, String> {
         let (events, commands, client) = bongocat_net::client::spawn_managed(join.client_config())
@@ -412,6 +429,7 @@ impl RoomTransport {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl DisplayRouting {
     pub(crate) fn select(&self, next: DisplaySelection) {
         let mut selection = self
@@ -469,6 +487,16 @@ impl NetworkPlan {
             },
         )
     }
+
+    /// A viewer with incomplete room settings must not fall back to local capture.
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn needs_local_input(&self) -> bool {
+        self.initial_display().local || self.join.as_ref().is_some_and(|join| join.publish)
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl NetworkPlan {
     pub(crate) fn shows_both(&self) -> bool {
         self.join
             .as_ref()
@@ -625,7 +653,7 @@ fn serve_plan(config: &NetworkConfig) -> Option<ServePlan> {
 /// other run keeps the producer it already had, so a machine that is not in a
 /// room opens no socket and starts no thread.
 pub(crate) fn start(
-    options: RunOptions,
+    #[cfg(any(test, target_os = "linux"))] options: RunOptions,
     plan: &NetworkPlan,
     base: InputProducer,
     cursor: bongocat_input::CursorProducer,
@@ -642,6 +670,7 @@ pub(crate) fn start(
     let selection = Arc::new(Mutex::new(initial.clone()));
     let suppress_local = Arc::new(AtomicBool::new(!initial.local));
     cursor.set_local_suppressed(!initial.local);
+    #[cfg(target_os = "linux")]
     let routing = DisplayRouting {
         selection: Arc::clone(&selection),
         suppress_local: Arc::clone(&suppress_local),
@@ -654,12 +683,14 @@ pub(crate) fn start(
         Arc::clone(&sink),
         suppress_local,
     ));
-    let input = InputProducer::new(local_input.clone());
     let mut control = TransportController {
-        options,
         relay,
-        serve: plan.serve.clone(),
         room: None,
+        #[cfg(any(test, target_os = "linux"))]
+        options,
+        #[cfg(any(test, target_os = "linux"))]
+        serve: plan.serve.clone(),
+        #[cfg(any(test, target_os = "linux"))]
         join: plan.join.clone(),
         primary: base,
         cursor,
@@ -674,8 +705,10 @@ pub(crate) fn start(
         .map(|join| control.open(join))
         .transpose()?;
     Ok(NetworkSession {
-        input,
-        local_input,
+        #[cfg(target_os = "linux")]
+        local_input: Arc::clone(&local_input),
+        input: InputProducer::new(local_input),
+        #[cfg(target_os = "linux")]
         display: routing,
         control,
     })
@@ -709,14 +742,14 @@ impl TransportController {
                 // on every sample would push the deadline forward forever, and a
                 // 10 ms capture against a 16 ms budget would starve itself to a
                 // trickle — the jerky trail this replaces.
-                let last = last_pointer_sent.load(std::sync::atomic::Ordering::Relaxed);
+                let last = last_pointer_sent.load(Ordering::Relaxed);
                 if now.saturating_sub(last) < POINTER_MIN_INTERVAL_MS {
                     return;
                 }
-                last_pointer_sent.store(now, std::sync::atomic::Ordering::Relaxed);
+                last_pointer_sent.store(now, Ordering::Relaxed);
                 let frame = bongocat_net::protocol::PointerFrame {
                     src: pointer_device.clone(),
-                    seq: pointer_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    seq: pointer_sequence.fetch_add(1, Ordering::Relaxed),
                     t: now,
                     x: sample.position.x,
                     y: sample.position.y,
@@ -1438,7 +1471,38 @@ mod tests {
         assert!(plan.serve.is_none());
         assert!(plan.join.is_none());
         assert!(!plan.watching());
+        assert!(plan.needs_local_input());
         assert!(plan.primary_display_selected);
+    }
+
+    #[test]
+    fn remote_only_display_captures_locally_only_when_publishing() {
+        let mut config = serving("room-key", 8787);
+        config.client.enabled = true;
+        config.client.display = vec!["pc".into()];
+        config.client.publish = false;
+        let receiver = plan(&options(), &config);
+        assert!(receiver.watching());
+        assert!(!receiver.needs_local_input());
+        assert_eq!(
+            receiver.initial_display().draw,
+            DrawMode::Device("pc".into())
+        );
+
+        config.client.publish = true;
+        assert!(plan(&options(), &config).needs_local_input());
+        config.server.enabled = false;
+        let disconnected = plan(&options(), &config);
+        assert!(disconnected.join.is_none());
+        assert!(!disconnected.needs_local_input());
+    }
+
+    #[test]
+    fn watch_without_a_room_does_not_start_local_capture() {
+        let options = RunOptions::parse_from(["bongocat-app", "--watch"]);
+        let viewer = plan(&options, &NetworkConfig::default());
+        assert!(viewer.join.is_none());
+        assert!(!viewer.needs_local_input());
     }
 
     #[test]
@@ -1448,11 +1512,13 @@ mod tests {
         config.client.display.clear();
         let with_room = plan(&options(), &config);
         assert!(!with_room.primary_display_selected);
+        assert!(with_room.needs_local_input());
         assert!(with_room.join.unwrap().publish);
         config.client.enabled = false;
         let without_room = plan(&options(), &config);
         assert!(without_room.join.is_none());
         assert!(!without_room.primary_display_selected);
+        assert!(!without_room.needs_local_input());
     }
 
     #[test]
@@ -1747,6 +1813,7 @@ mod tests {
         assert!(plan.shows_both());
         assert!(plan.primary_display_selected);
         assert!(!plan.watching());
+        assert!(plan.needs_local_input());
     }
 
     /// A flag is a decision made for one run, so it wins over the document.
@@ -1772,6 +1839,7 @@ mod tests {
         // A viewer captures nothing locally, so it never publishes.
         assert!(!join.publish);
         assert!(plan.watching());
+        assert!(!plan.needs_local_input());
     }
 
     /// A custom bind with no interface is skipped rather than becoming a relay

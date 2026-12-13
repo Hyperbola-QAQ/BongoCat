@@ -117,6 +117,10 @@ impl OverlayWindow {
                 | WS_EX_NOACTIVATE
                 | WS_EX_NOREDIRECTIONBITMAP
         };
+        // Start in the requested band even when the previous HWND was minimized.
+        if options.always_on_top {
+            extended |= WS_EX_TOPMOST;
+        }
         if options.click_through && !options.window_mode {
             // `WS_EX_TRANSPARENT` alone leaves a DirectComposition-backed
             // top-level window on the desktop input path: `WM_NCHITTEST`

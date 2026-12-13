@@ -5,6 +5,120 @@ use super::*;
 use bongocat_runtime::{CursorPosition, CursorViewport};
 use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE};
 
+#[test]
+fn hidden_receiver_only_requests_frames_while_the_preview_is_subscribed() {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    let catalog = PresetModelCatalog::open(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/models"),
+        ModelPackageLimits::default(),
+    )
+    .unwrap();
+    let (runtime, consumer) = RuntimeOwner::start_with_rendering(false, 64);
+    let client = runtime.client();
+    client.wait_for_revision(1, RUNTIME_TIMEOUT).unwrap();
+    let model = catalog.load(&ModelId::parse("standard").unwrap()).unwrap();
+    let sequence = client
+        .send(RuntimeCommand::ActivateModelWithBindings {
+            model: Arc::new(model),
+            input_bindings: Arc::new(preview_input_bindings("standard")),
+        })
+        .unwrap();
+    client
+        .wait_for_model_preparation(sequence, RUNTIME_TIMEOUT)
+        .unwrap();
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut session = ProductOverlaySession::start(
+        client.clone(),
+        client.input_producer(),
+        client.cursor_producer(),
+        client.gamepad_axis_producer(),
+        consumer,
+        OverlaySessionOptions {
+            remote_input_only: true,
+            preview_port: Some(port),
+            ..OverlaySessionOptions::default()
+        },
+        OverlayInteractionSinks {
+            context_menu_sender: None,
+            resize_sender: None,
+            hud_consumer: None,
+            hud_interaction_sender: None,
+            hud_viewport_reporter: None,
+        },
+    )
+    .unwrap();
+    assert!(session.input_service.is_none());
+    assert!(session.input_start_error.is_none());
+    session.tick().unwrap();
+    assert!(!client.frame_scheduling().video_output_active);
+    let mut player = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    write!(
+        player,
+        "GET /cat.mkv HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    player.set_read_timeout(Some(RUNTIME_TIMEOUT)).unwrap();
+    let mut player = BufReader::new(player);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(player.read_line(&mut headers).unwrap(), 0);
+    }
+    assert!(!headers.contains("Transfer-Encoding:"));
+    let deadline = Instant::now() + RUNTIME_TIMEOUT;
+    while !session.browser_output.as_ref().unwrap().connected() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    // The activation tick requests a new runtime frame. Its existing GPU
+    // contents predate the subscription and must never start the track.
+    session.tick().unwrap();
+    player
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(120)))
+        .unwrap();
+    assert!(matches!(
+        player.read(&mut [0]).unwrap_err().kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut
+    ));
+    let deadline = Instant::now() + RUNTIME_TIMEOUT;
+    loop {
+        assert!(Instant::now() < deadline);
+        session.tick().unwrap();
+        match player.fill_buf() {
+            Ok(bytes) => {
+                assert_eq!(bytes.first(), Some(&0x1a));
+                break;
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => panic!("reading preview: {e}"),
+        }
+    }
+    let mut await_output = |active| {
+        let deadline = Instant::now() + RUNTIME_TIMEOUT;
+        while client.frame_scheduling().video_output_active != active {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for video output active={active}"
+            );
+            session.tick().unwrap();
+            assert!(!session.is_visible());
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    await_output(true);
+    drop(player);
+    await_output(false);
+    session.stop_input().unwrap();
+    runtime.shutdown(RUNTIME_TIMEOUT).unwrap();
+    session.finish_after_runtime_shutdown().unwrap();
+}
+
 /// Hover hide asks whether the pointer is over the model window, so the hit test
 /// has to read the pointer's own position rather than the position the model
 /// follows.
@@ -51,6 +165,8 @@ fn hover_hide_hit_tests_the_pointer_position_rather_than_the_model_position() {
     overlay.draw_capturing(true).unwrap();
     report_model_commit(&client, &consumer, token, ModelCommitOutcome::Prepared).unwrap();
     let mut session = ProductOverlaySession {
+        browser_output: None,
+        preview_ready: false,
         overlay,
         runtime_client: client.clone(),
         render_consumer: consumer,
@@ -172,6 +288,8 @@ fn window_mode_numeric_scale_uses_model_size_instead_of_saved_geometry() {
     report_model_commit(&client, &consumer, token, ModelCommitOutcome::Prepared).unwrap();
     // Exercise the real typed-command/tick path without capturing desktop input.
     let mut session = ProductOverlaySession {
+        browser_output: None,
+        preview_ready: false,
         overlay,
         runtime_client: client.clone(),
         render_consumer: consumer,

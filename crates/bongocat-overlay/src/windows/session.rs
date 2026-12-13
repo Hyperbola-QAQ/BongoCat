@@ -195,7 +195,8 @@ impl NativeOverlay {
 }
 
 pub(crate) struct ProductOverlaySession {
-    browser_output: Option<super::browser_output::BrowserOutput>,
+    pub(super) browser_output: Option<super::browser_output::BrowserOutput>,
+    pub(super) preview_ready: bool,
     pub(crate) overlay: NativeOverlay,
     pub(crate) runtime_client: RuntimeClient,
     pub(crate) render_consumer: RenderConsumer,
@@ -309,15 +310,8 @@ impl ProductOverlaySession {
         )?;
         let browser_output = options
             .preview_port
-            .map(|port| super::browser_output::BrowserOutput::bind(port, options.maximum_fps))
+            .map(super::browser_output::BrowserOutput::bind)
             .transpose()?;
-        if browser_output.is_some() {
-            runtime_client
-                .send(RuntimeCommand::SetVideoOutputStatus(
-                    bongocat_runtime::VideoOutputStatus::Running,
-                ))
-                .map_err(|error| OverlayError::new(error.to_string()))?;
-        }
         let diagnostics_producer = runtime_client.platform_input_diagnostics_producer();
         let (input_service, input_start_error) = if options.remote_input_only {
             (None, None)
@@ -333,6 +327,7 @@ impl ProductOverlaySession {
         };
         Ok(Self {
             browser_output,
+            preview_ready: false,
             overlay,
             runtime_client,
             render_consumer,
@@ -506,10 +501,30 @@ impl ProductOverlaySession {
         if !overlay_visible {
             self.overlay.set_visible(false)?;
         }
-        let preview_connected = self
-            .browser_output
-            .as_ref()
-            .is_some_and(|output| output.connected());
+        let preview_active = runtime_snapshot.video_output_status.needs_frames();
+        let preview_connected = if let Some(output) = &self.browser_output {
+            let connected = output.connected();
+            // Binding the listener alone must not keep a hidden model running at full FPS.
+            if connected != preview_active {
+                let status = if connected {
+                    bongocat_runtime::VideoOutputStatus::Running
+                } else {
+                    bongocat_runtime::VideoOutputStatus::Disabled
+                };
+                self.runtime_client
+                    .send(RuntimeCommand::SetVideoOutputStatus(status))
+                    .map_err(|error| OverlayError::new(error.to_string()))?;
+            }
+            connected
+        } else {
+            false
+        };
+        // A hidden, idle renderer still holds the last pose. Enabling output
+        // is asynchronous, so wait for a successful sync after activation
+        // before reading it back, including when the player reconnects.
+        if !preview_connected || !preview_active {
+            self.preview_ready = false;
+        }
         let next_frame = if overlay_visible || preview_connected {
             self.render_consumer.take_latest()
         } else {
@@ -626,6 +641,7 @@ impl ProductOverlaySession {
                     debug_assert!(!switched || self.options.window_mode);
                     self.last_frame = frame.clone();
                     self.previous_snapshot = frame.snapshot;
+                    self.preview_ready = preview_connected && preview_active;
                 }
                 Err(error) if frame.model_commit.is_some() => {
                     reject_model_commit(
@@ -640,9 +656,12 @@ impl ProductOverlaySession {
             }
         }
         if let Some(output) = &self.browser_output
-            && preview_connected
+            && self.preview_ready
         {
-            output.submit(self.overlay.draw_capturing(false)?);
+            output.submit(
+                self.overlay.renderer.draw_preview()?,
+                self.options.maximum_fps,
+            );
         }
         if !overlay_visible {
             return Ok(OverlayTickOutcome::Hidden);

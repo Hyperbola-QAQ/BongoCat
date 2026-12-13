@@ -60,7 +60,8 @@ class SupportedPlatformCfgDetectorTests(unittest.TestCase):
 
         self.assertEqual(len(reported), len(cases))
         for name in cases:
-            self.assertTrue(any(f"/{name}:1:" in line for line in reported), reported)
+            prefix = f"{root / name}:1:"
+            self.assertTrue(any(line.startswith(prefix) for line in reported), reported)
 
     def test_supported_cfgs_pass(self):
         source = "\n".join(

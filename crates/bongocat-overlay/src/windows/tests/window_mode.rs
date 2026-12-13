@@ -84,7 +84,18 @@ fn window_mode_captures_opaque_picture_and_keeps_hwnd_on_model_switch() {
         (overlay.renderer.width, overlay.renderer.height)
     );
     verify_window_frame_and_resize(hwnd, overlay.window._state.sizing);
-    overlay.draw_capturing(true).expect("opaque model readback");
+    let preview = overlay
+        .renderer
+        .draw_preview()
+        .expect("transparent preview");
+    assert!(!overlay.window.is_visible());
+    assert_eq!(preview.dimensions(), (bounds.width, bounds.height));
+    let alpha = || preview.pixels().chunks_exact(4).map(|pixel| pixel[3]);
+    assert!(alpha().any(|a| a == 0));
+    assert!(alpha().any(|a| (1..255).contains(&a)));
+    assert!(alpha().any(|a| a == 255));
+    let window = overlay.draw_capturing(true).expect("opaque model readback");
+    assert!(window.pixels().chunks_exact(4).all(|pixel| pixel[3] == 255));
     report_model_commit(&client, &consumer, token, ModelCommitOutcome::Prepared).unwrap();
     overlay.draw(false).unwrap();
     overlay.set_visible(true).unwrap();

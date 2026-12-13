@@ -68,21 +68,21 @@ Settings 和 Diagnostics 里投影状态，用户必须自己发现问题。
 - macOS 先调用 TCC 请求 API 再打开面板：请求是产品出现在「输入监控」列表里的唯一途径，否则用户
   还要手动添加应用。该调用仍严格位于用户点击之后，满足 ADR-0024 「启动、轮询和服务恢复不得弹出
   请求」的约束；启动路径只调用只读 preflight。
+- Windows 只在需要本机输入时做启动检查。仅接收远端的会话不注册 Raw Input，完整性级别
+  不影响远端输入。普通本机模式及发布本机输入的会话仍执行检查（ADR-0101）。
 - Windows 不自动提权：不调用 `ShellExecuteEx` + `runas`，不写入 HKCU/HKLM，不注册 service 或
   scheduled task。产品继续按 ADR-0023 以 per-user、无提权方式安装和运行，提示只解释兼容性开关
   这一系统标准路径。
 - 提示不做任何持久化：不新增配置字段、不写入 `window-state.json`、不新增应用日志事件、不缓存「用户选过
-  稍后」。每次启动都重新读取平台当前状态；已授权则完全不提示，未授权则本次启动继续提示。判定依据
-  只有平台状态。
+  稍后」。每次检查都重新读取平台当前状态，已授权则完全不提示。
 - 检查点（2026-09-15 修正）：检查不再阻塞启动流程。产品在 GPUI run loop 内完成 overlay、设置
   服务、系统菜单和 update worker 的启动之后，由主线程 spawn 一个专用 worker 线程执行检查与提示；
   提示未应答、被关闭或检查失败都不影响任何产品窗口的显示与使用。ADR-0054 前由 `--configuration-recovery-mode` 进入的恢复-only 路径不提示；当前配置 fallback 直接走普通设置窗口，自动化 harness 运行仍不提示。原始决策「检查点在 GPUI run loop 之前、提示
   先于猫窗口出现」已被本修正取代，见「非阻塞执行修正」。
 - `--startup-permission-smoke` 是只读诊断开关：只输出当前能力名与
   `available`/`missing`，用于双平台可重复验收，不弹框、不写状态。
-- 自动化 harness 运行不提示：除 `--run-seconds` 与帮助外的任何参数都表示这是一次 smoke/诊断运行
-  （脚本与 CI 上无人应答原生弹框）。产品路径（`--run-seconds 0`，含登录启动项）与 Development
-  `cargo run` 始终检查，与打包后的 Production 行为一致，不因构建环境而不同。
+- 自动化 smoke 和诊断运行不提示。运行时长、联机、窗口可见性和预览参数属于产品模式。
+  Development 与 Production 使用相同的本机输入判断。
 - 与旧 Tauri 行为的已知差异：旧版在 Windows 非管理员时提示后不继续运行，本决策改为用户选择次要按钮
   仍可进入应用；2026-09-15 起收窄为「用户选择设置路径且流程成功时退出」，见「Windows 按钮文案
   修正」。macOS 的「请求 + 再次引导」意图保留，但请求时机收紧到用户点击之后（ADR-0024）。旧版
@@ -184,7 +184,7 @@ Settings 和 Diagnostics 里投影状态，用户必须自己发现问题。
 - `bongocat-i18n` 目录测试保证中英两份目录键集与占位符一致，`bongocat-app` 侧测试保证本平台用到
   的四个键在两种语言下都有非空、非键名回退的文案。
 - `RunOptions` 测试固定：`--startup-permission-smoke` 不打开设置窗口且标记为自动化运行，
-  `--run-seconds 0` 保持交互式，其余被接受的参数都判定为 harness 运行。
+  `--run-seconds 0`、联机及隐藏预览参数不启用自动化模式。
 - macOS contract 测试禁止 `startup_permission` 的 macOS 模块出现 `rfd::MessageDialog::new`；
   该测试做过反向自检（注入该字符串后确实失败），避免变成空断言。
 - 崩溃回归的验证方式（自动测试无法覆盖「用户点击原生弹框」）：用同一源码重新链接出带符号的

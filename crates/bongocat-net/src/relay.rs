@@ -264,11 +264,11 @@ fn spawn_connection(
 /// is not available on this host.
 fn bind_listener(config: &RelayConfig) -> Result<TcpListener, RelayError> {
     let addr = config.bind.addr(config.port);
-    match bind_tcp_listener(addr) {
+    match bind_tcp_listener(config.bind, config.port) {
         Ok(listener) => Ok(listener),
         Err(error) => {
             if config.bind == BindMode::DualStack
-                && let Ok(listener) = bind_tcp_listener(BindMode::Ipv4Only.addr(config.port))
+                && let Ok(listener) = bind_tcp_listener(BindMode::Ipv4Only, config.port)
             {
                 return Ok(listener);
             }
@@ -277,21 +277,28 @@ fn bind_listener(config: &RelayConfig) -> Result<TcpListener, RelayError> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn bind_tcp_listener(addr: std::net::SocketAddr) -> std::io::Result<TcpListener> {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn bind_tcp_listener(mode: BindMode, port: u16) -> std::io::Result<TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
 
+    let addr = mode.addr(port);
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    // Winsock defaults to IPv6-only. The local room client connects via 127.0.0.1.
+    #[cfg(target_os = "windows")]
+    if mode == BindMode::DualStack {
+        socket.set_only_v6(false)?;
+    }
     // Accepted connections in TIME_WAIT must not prevent a managed relay restart.
+    #[cfg(target_os = "linux")]
     socket.set_reuse_address(true)?;
     socket.bind(&addr.into())?;
     socket.listen(128)?;
     Ok(socket.into())
 }
 
-#[cfg(not(target_os = "linux"))]
-fn bind_tcp_listener(addr: std::net::SocketAddr) -> std::io::Result<TcpListener> {
-    TcpListener::bind(addr)
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn bind_tcp_listener(mode: BindMode, port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(mode.addr(port))
 }
 
 /// Serves one connection from the handshake to the last cleanup step.
@@ -1094,6 +1101,26 @@ mod tests {
                     .unwrap();
                 assert!(status.success());
             }
+        }
+    }
+
+    #[test]
+    fn dual_stack_relay_accepts_the_local_ipv4_client_and_available_ipv6() {
+        let bound = BoundRelay::bind(RelayConfig {
+            bind: BindMode::DualStack,
+            port: 0,
+            token: "test".into(),
+        })
+        .expect("bind a dual-stack relay or its IPv4 fallback");
+        let address = bound.listener.local_addr().unwrap();
+        let connect = |ip| {
+            let peer = SocketAddr::new(ip, address.port());
+            TcpStream::connect_timeout(&peer, Duration::from_secs(2))
+                .unwrap_or_else(|error| panic!("connect to {peer}: {error}"));
+        };
+        connect(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        if address.is_ipv6() {
+            connect(IpAddr::V6(Ipv6Addr::LOCALHOST));
         }
     }
 

@@ -17,10 +17,6 @@ pub(crate) const PROGRAM_NAME: &str = "bongocat-app";
 /// `#[cfg]`-gated availability of a harness all read this one declaration, so a flag
 /// cannot be accepted but undocumented, documented but rejected, or advertised in help
 /// for a build that does not accept it.
-///
-/// Most flags select a smoke or diagnostic harness that scripts and CI launch. Only
-/// `--run-seconds` and the help flag are ever passed to a packaged build, the second one
-/// by the login item.
 #[derive(Clone, Debug, Eq, PartialEq, clap::Parser)]
 #[command(
     name = "bongocat-app",
@@ -229,10 +225,8 @@ impl RunOptions {
 
     /// Whether this run is a harness rather than a product start.
     ///
-    /// Every accepted argument except `--run-seconds` selects a harness, so this is true
-    /// exactly when one of the harness flags is present. The startup permission prompt
-    /// hangs on it: a harness is launched by a script on a machine where nobody can
-    /// answer a native dialog.
+    /// Only diagnostic flags select a harness. Bounded runs, network options,
+    /// hidden windows and preview output are ordinary product modes.
     pub(crate) fn automated_verification(&self) -> bool {
         self.settings_window_smoke
             || self.settings_window_open_smoke

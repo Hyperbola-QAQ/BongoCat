@@ -388,7 +388,7 @@ impl Renderer {
         self.assert_owner_thread();
         // SAFETY: every interface belongs to this renderer and current thread;
         // all bound buffers/textures outlive the synchronous immediate context.
-        unsafe { self.draw_inner(verify, false) }
+        unsafe { self.draw_inner(verify, false, self.window_background_color) }
             .map(|_| ())
             .map_err(|error| {
                 if error.code() == DXGI_STATUS_OCCLUDED {
@@ -408,19 +408,34 @@ impl Renderer {
     /// composition swap chain can report DXGI_STATUS_OCCLUDED on Present, which is a
     /// property of the capture window rather than of the model being captured.
     pub(crate) fn draw_capturing(&self, verify: bool) -> Result<CapturedFrame, OverlayError> {
+        self.capture_frame(verify, self.window_background_color)
+    }
+
+    /// The solid key color belongs to the HWND. The stream keeps the model's
+    /// own background and layers over a transparent clear in both window modes.
+    pub(super) fn draw_preview(&self) -> Result<CapturedFrame, OverlayError> {
+        self.capture_frame(false, None)
+    }
+
+    fn capture_frame(
+        &self,
+        verify: bool,
+        background: Option<[u8; 3]>,
+    ) -> Result<CapturedFrame, OverlayError> {
         self.assert_owner_thread();
         // SAFETY: every interface belongs to this renderer and current thread, and
         // the readback maps the staging texture copied from this renderer's own back
         // buffer.
-        unsafe { self.draw_inner(verify, true) }
+        unsafe { self.draw_inner(verify, true, background) }
             .map_err(windows_error("capture D3D11 model frame"))?
             .ok_or_else(|| OverlayError::new("captured D3D11 frame was not read back"))
     }
 
-    pub(crate) unsafe fn draw_inner(
+    unsafe fn draw_inner(
         &self,
         verify: bool,
         capture: bool,
+        background: Option<[u8; 3]>,
     ) -> WindowsResult<Option<CapturedFrame>> {
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -492,7 +507,7 @@ impl Renderer {
             .targets
             .as_ref()
             .ok_or_else(|| invariant_error("renderer targets are unavailable"))?;
-        let clear_color = self.window_background_color.map_or([0.0; 4], |rgb| {
+        let clear_color = background.map_or([0.0; 4], |rgb| {
             [
                 f32::from(rgb[0]) / 255.0,
                 f32::from(rgb[1]) / 255.0,
@@ -706,7 +721,7 @@ impl Renderer {
                         &targets.staging_texture,
                         self.width,
                         self.height,
-                        self.window_background_color,
+                        background,
                     )?;
                 }
             }

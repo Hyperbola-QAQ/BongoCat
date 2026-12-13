@@ -9,6 +9,16 @@ fn run_options_default_to_an_unbounded_product_lifetime() {
         options,
         RunOptions {
             run_seconds: 0,
+            relay: false,
+            relay_listen: "dual".to_owned(),
+            relay_port: 8787,
+            relay_token: None,
+            publish_url: None,
+            publish_token: None,
+            device_id: None,
+            watch: false,
+            #[cfg(target_os = "windows")]
+            preview_port: None,
             #[cfg(target_os = "windows")]
             single_instance_ready_file: None,
             #[cfg(target_os = "windows")]
@@ -77,32 +87,35 @@ fn a_run_duration_can_be_attached_to_its_flag() {
     );
 }
 
-/// A harness run is exactly a run that named a flag other than a product mode.
-///
-/// `--run-seconds` bounds a normal run and `--hide` starts one without a visible
-/// pet; neither replaces the product with a diagnostic, so neither is a harness.
-///
-/// This is the rule the permission prompt hangs on, and it is now derived from the
-/// flag declaration rather than from a hand-written argument scan. The two checks
-/// below keep it honest: the declared flags and the flags this test calls harnesses
-/// have to be the same set, and every one of them has to flip the derived value. A
-/// flag added above without being wired into `automated_verification` fails here
-/// instead of quietly skipping the permission prompt in CI.
+/// Check every declared option against its role in the product or smoke harness.
 #[test]
-fn only_the_bounded_run_duration_keeps_a_start_interactive() {
+fn only_diagnostic_flags_select_an_automated_run() {
     use std::collections::BTreeSet;
 
-    let product = RunOptions::parse(["--run-seconds".to_owned(), "0".to_owned()])
-        .expect("product run options");
-    assert!(!product.automated_verification());
-    assert!(!product.settings_window_smoke);
-
-    let hidden = RunOptions::parse(["--hide".to_owned()]).expect("hidden product options");
-    assert!(hidden.hide);
-    assert!(
-        !hidden.automated_verification(),
-        "--hide is a product mode, not a harness"
-    );
+    let relay = [
+        "--relay",
+        "--listen=local",
+        "--port=8788",
+        "--token=test-room",
+    ];
+    let receiver = [
+        "--run-seconds=4",
+        "--hide",
+        "--publish-url=ws://127.0.0.1:8788",
+        "--publish-token=test-room",
+        "--device-id=test-pc",
+        "--watch",
+        #[cfg(target_os = "windows")]
+        "--preview-port=18789",
+    ];
+    let server = RunOptions::parse(relay.map(str::to_owned)).expect("relay options");
+    assert!(server.relay);
+    assert!(!server.automated_verification());
+    let options = RunOptions::parse(receiver.map(str::to_owned)).expect("receiver options");
+    assert!(options.hide);
+    assert!(options.watch);
+    assert!(!options.automated_verification());
+    assert!(!options.settings_window_smoke);
 
     let harness: BTreeSet<&str> = [
         "--settings-window-smoke",
@@ -137,16 +150,22 @@ fn only_the_bounded_run_duration_keeps_a_start_interactive() {
     let declared: BTreeSet<String> = <RunOptions as clap::CommandFactory>::command()
         .get_arguments()
         .filter_map(|argument| argument.get_long())
-        .filter(|flag| !matches!(*flag, "run-seconds" | "hide"))
         .map(str::to_owned)
         .collect();
     assert_eq!(
         declared,
         harness
             .iter()
-            .map(|flag| flag.trim_start_matches("--").to_owned())
+            .chain(&relay)
+            .chain(&receiver)
+            .map(|flag| flag
+                .split('=')
+                .next()
+                .unwrap()
+                .trim_start_matches("--")
+                .to_owned())
             .collect::<BTreeSet<String>>(),
-        "the declared flags and the flags this test treats as harnesses are different sets"
+        "every flag must be classified as a product option or a diagnostic"
     );
 
     for flag in &harness {
@@ -172,6 +191,21 @@ fn only_the_bounded_run_duration_keeps_a_start_interactive() {
         .expect("harness run options")
         .automated_verification()
     );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn hidden_preview_requires_a_valid_tcp_port() {
+    for port in [1, 18789, u16::MAX] {
+        let options = RunOptions::parse(["--hide".to_owned(), format!("--preview-port={port}")])
+            .expect("hidden preview options");
+        assert_eq!(options.preview_port, Some(port));
+        assert!(options.hide);
+        assert!(!options.automated_verification());
+    }
+    for flag in ["--preview-port", "--preview-port=0", "--preview-port=65536"] {
+        assert!(RunOptions::parse([flag.to_owned()]).is_err());
+    }
 }
 
 /// `--help` is not a harness run; it prints and exits.

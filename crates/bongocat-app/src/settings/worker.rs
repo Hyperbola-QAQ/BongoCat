@@ -791,8 +791,17 @@ pub(super) fn run_service(
                         #[cfg(target_os = "linux")]
                         if let Some(signals) = &signals {
                             let mut settings = settings;
-                            if settings.server.enabled && settings.server.token.is_none() {
-                                settings.server.token = Some(bongocat_net::generate_token());
+                            if settings.server.enabled
+                                && settings
+                                    .server
+                                    .token
+                                    .as_deref()
+                                    .is_none_or(|key| key.trim().is_empty())
+                            {
+                                settings.server.token =
+                                    Some(bongocat_net::generate_token().map_err(|_| {
+                                        SettingsError::new(SettingsErrorCode::NetworkRelayFailed)
+                                    })?);
                             }
                             let mut candidate = application.config().clone();
                             candidate.network =

@@ -11,6 +11,53 @@ fn build_environment_is_compiled_into_the_application() {
 }
 
 #[test]
+#[cfg(target_os = "windows")]
+fn windows_room_identity_is_unique_per_profile_and_survives_restart() {
+    let base = tempdir().unwrap();
+    let identity = |profile: &str| {
+        let layout = StorageLayout::under(base.path().join(profile), BUILD_ENVIRONMENT);
+        let mut application = Application::start_with_layout(layout).unwrap();
+        application.ensure_network_device_identity().unwrap();
+        let device = application.config().network.device.clone();
+        application.shutdown().unwrap();
+        device
+    };
+    let first = identity("first");
+    assert_eq!(first.id.len(), 16);
+    assert!(first.id.chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(!first.name.is_empty());
+    assert_eq!(identity("first"), first);
+    assert_ne!(identity("second").id, first.id);
+}
+
+#[test]
+fn custom_room_identity_and_generated_key_survive_restart() {
+    let base = tempdir().unwrap();
+    let layout = StorageLayout::under(base.path(), BUILD_ENVIRONMENT);
+    let mut app = Application::start_with_layout(layout.clone()).unwrap();
+    let mut settings =
+        crate::config_projection::settings_network_from_config(&app.config().network);
+    settings.device.id = "pc-1234abcd".into();
+    settings.device.name = "PC".into();
+    settings.server.enabled = true;
+    settings.server.token = Some("  ".into());
+    app.set_network_settings(settings).unwrap();
+    app.ensure_network_server_token().unwrap();
+    let key = app.config().network.server.token.clone().unwrap();
+    assert_eq!(key.len(), 64);
+    app.shutdown().unwrap();
+
+    let mut app = Application::start_with_layout(layout).unwrap();
+    app.ensure_network_device_identity().unwrap();
+    app.ensure_network_server_token().unwrap();
+    let network = &app.config().network;
+    assert_eq!(network.device.id, "pc-1234abcd");
+    assert_eq!(network.device.name, "PC");
+    assert!(network.server.token.as_ref() == Some(&key));
+    app.shutdown().unwrap();
+}
+
+#[test]
 fn application_loads_config_updates_runtime_and_stops() {
     let base = tempdir().expect("temp directory");
     let layout = StorageLayout::under(base.path(), BUILD_ENVIRONMENT);

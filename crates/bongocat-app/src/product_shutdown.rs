@@ -8,7 +8,6 @@
 
 use super::*;
 
-use crate::product_lifecycle::finish_product_services;
 pub(crate) use crate::product_lifecycle::{
     FrameSourceShutdown, ProductRunError, product_failures_exit_code, record_failure,
 };
